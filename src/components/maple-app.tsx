@@ -103,6 +103,7 @@ export default function MapleApp() {
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isIosBrowser, setIsIosBrowser] = useState(false);
   const [pwaMenuOpen, setPwaMenuOpen] = useState(false);
+  const [pwaRemember, setPwaRemember] = useState(true);
   const [copiedAnswer, setCopiedAnswer] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream | null>(null);
@@ -556,7 +557,7 @@ export default function MapleApp() {
       const res = await request<{ ok: boolean; token?: string; locked?: boolean }>("/api/session", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password }),
+        body: JSON.stringify({ password, ...(isStandalone && pwaRemember ? { remember: true } : {}) }),
       });
       setPassword("");
       if (res.token) setAppToken(res.token);
@@ -564,6 +565,14 @@ export default function MapleApp() {
     }
     catch (e) { setLoginError((e as Error).message); }
     finally { setLoginBusy(false); }
+  }
+  async function signOut() {
+    try {
+      await fetch("/api/session", { method: "DELETE" });
+    } catch {}
+    setAppToken(null);
+    setPwaMenuOpen(false);
+    await refreshStatus();
   }
   async function triggerInstall() {
     if (!installPrompt) return;
@@ -666,6 +675,12 @@ export default function MapleApp() {
               value={password}
               onChange={e => setPassword(e.target.value)}
             />
+            {isStandalone && (
+              <label className="pwa-remember-check">
+                <input type="checkbox" checked={pwaRemember} onChange={e => setPwaRemember(e.target.checked)} />
+                <span>Lưu mật khẩu trên app này (30 ngày)</span>
+              </label>
+            )}
             {loginError && <p className="inline-error" role="alert">{loginError}</p>}
             <button className="primary full-width" disabled={loginBusy}>
               {loginBusy ? <LoaderCircle className="spin" size={17} /> : <Unlock size={17} />} Mở khóa
@@ -921,6 +936,12 @@ export default function MapleApp() {
                 <ShieldCheck size={16} />
                 <span>Quản trị hệ thống</span>
               </a>
+              {status.authRequired && (
+                <button type="button" className="secondary pwa-menu-item" onClick={() => void signOut()}>
+                  <Lock size={16} />
+                  <span>Khóa app (đăng xuất)</span>
+                </button>
+              )}
             </div>
           </Modal>
         )}

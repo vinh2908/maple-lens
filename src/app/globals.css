@@ -187,3 +187,5 @@
 .pwa-menu-status{display:flex;align-items:center;gap:8px;padding:10px 12px;border:1px solid #283344;border-radius:9px;background:#0e1520;font-size:12px;margin-bottom:4px}
 .pwa-menu-status .text-button{margin-left:auto;font-size:12px}
 .pwa-menu-item{justify-content:flex-start;width:100%}
+.pwa-remember-check{display:flex;align-items:center;gap:8px;font-size:12px;color:#cbd5e1;margin-top:12px;cursor:pointer;user-select:none}
+.pwa-remember-check input{width:16px;height:16px;accent-color:var(--orange)}
