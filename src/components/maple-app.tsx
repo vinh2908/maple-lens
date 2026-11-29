@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Cropper from "react-easy-crop";
-import { AlertCircle, ArrowRight, Camera, Check, CircleHelp, ClipboardPaste, Clock3, Crop, Expand, History, ImagePlus, LoaderCircle, Lock, LockKeyhole, RotateCcw, RotateCw, ScanLine, ShieldCheck, Sparkles, Trash2, Unlock, Wifi, X, Zap, ZoomIn } from "lucide-react";
+import { AlertCircle, ArrowRight, Camera, Check, CircleHelp, ClipboardPaste, Clock3, Copy, Crop, Download, Expand, History, ImagePlus, LoaderCircle, Lock, LockKeyhole, MoreHorizontal, RotateCcw, RotateCw, ScanLine, ShieldCheck, Sparkles, Trash2, Unlock, Wifi, X, Zap, ZoomIn } from "lucide-react";
 import { ACCEPTED_TYPES, type AnalysisResult, type ApiErrorBody, type ServerStatus, validateAnalysis } from "@/lib/contracts";
 import { autoCropPopup, canvasBlob, cropImage, prepareAndCropFile, prepareFile, type PixelCrop } from "@/lib/image";
 import type { PopupType } from "@/lib/popup-detection";
@@ -10,6 +10,10 @@ import { demoResult } from "@/lib/demo";
 import { clearHistoryEntries, deleteHistoryEntry, listHistoryEntries, saveHistoryEntry, type HistoryEntry } from "@/lib/history-db";
 
 type Notice = { kind: "error" | "success" | "info"; text: string };
+type BeforeInstallPromptEvent = Event & {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+};
 const PREVIEW_ONLY = process.env.NEXT_PUBLIC_PREVIEW_ONLY === "true";
 
 async function request<T>(path: string, init?: RequestInit, timeout = 25_000, abortSignal?: AbortSignal): Promise<T> {
@@ -34,7 +38,10 @@ async function request<T>(path: string, init?: RequestInit, timeout = 25_000, ab
   } catch (e) {
     if ((e as Error).name === "AbortError" && abortSignal?.aborted) throw e;
     if ((e as Error).name === "TimeoutError" || (e as Error).name === "AbortError") throw new Error("Quá thời gian chờ (25s). Hãy thử lại hoặc chọn ảnh rõ hơn.");
-    if (e instanceof TypeError) throw new Error("Không kết nối được máy chủ. Kiểm tra mạng và thử lại.");
+    if (e instanceof TypeError) {
+      if (typeof navigator !== "undefined" && !navigator.onLine) throw new Error("Mất mạng — cần mạng để phân tích");
+      throw new Error("Không kết nối được máy chủ. Kiểm tra mạng và thử lại.");
+    }
     throw e;
   }
 }
@@ -92,6 +99,12 @@ export default function MapleApp() {
   const [cameraOpen, setCameraOpen] = useState(false);
   const [cameraError, setCameraError] = useState("");
   const [cameraReady, setCameraReady] = useState(false);
+  const [isStandalone, setIsStandalone] = useState(false);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isIosBrowser, setIsIosBrowser] = useState(false);
+  const [pwaMenuOpen, setPwaMenuOpen] = useState(false);
+  const [pwaPickerOpen, setPwaPickerOpen] = useState(false);
+  const [copiedAnswer, setCopiedAnswer] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream | null>(null);
   const cameraGeneration = useRef(0);
@@ -117,6 +130,41 @@ export default function MapleApp() {
 
   useEffect(() => { void refreshStatus(); }, [refreshStatus]);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (!PREVIEW_ONLY && "serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+
+    const mq = window.matchMedia("(display-mode: standalone)");
+    const checkStandalone = () => {
+      const iosStandalone = Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
+      setIsStandalone(mq.matches || iosStandalone);
+    };
+    checkStandalone();
+    mq.addEventListener?.("change", checkStandalone);
+
+    const ua = navigator.userAgent || "";
+    const isIos = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    setIsIosBrowser(isIos);
+
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onAppInstalled = () => {
+      setInstallPrompt(null);
+    };
+    window.addEventListener("beforeinstallprompt", onBeforeInstall);
+    window.addEventListener("appinstalled", onAppInstalled);
+
+    return () => {
+      mq.removeEventListener?.("change", checkStandalone);
+      window.removeEventListener("beforeinstallprompt", onBeforeInstall);
+      window.removeEventListener("appinstalled", onAppInstalled);
+    };
+  }, []);
+
   // Requirement 2: Keep serverless function warm by pinging /api/status every 5 minutes while tab is open
   useEffect(() => {
     if (PREVIEW_ONLY) return;
@@ -128,6 +176,23 @@ export default function MapleApp() {
     }, 5 * 60_000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!isStandalone || needsPassword || lockedByAdmin) return;
+    const onWindowPaste = (e: ClipboardEvent) => {
+      if (cropOpen || cameraOpen || historyOpen || showHelp || pwaMenuOpen || fileBusy.current) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+      const items = Array.from(e.clipboardData?.items || []);
+      const file = items.find(item => item.kind === "file" && item.type.startsWith("image/"))?.getAsFile()
+        || Array.from(e.clipboardData?.files || []).find(f => f.type.startsWith("image/"));
+      if (!file) return;
+      e.preventDefault();
+      pendingPaste.current = acceptFile(file);
+    };
+    window.addEventListener("paste", onWindowPaste);
+    return () => window.removeEventListener("paste", onWindowPaste);
+  });
 
   useEffect(() => {
     if (!image) { setImageUrl(null); return; }
@@ -142,11 +207,11 @@ export default function MapleApp() {
   }, [busy]);
   useEffect(() => () => { cameraGeneration.current++; stream.current?.getTracks().forEach(t => t.stop()); }, []);
   useEffect(() => {
-    if (!cropOpen && !cameraOpen && !showHelp && !historyOpen) return;
+    if (!cropOpen && !cameraOpen && !showHelp && !historyOpen && !pwaMenuOpen) return;
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => { document.body.style.overflow = previous; };
-  }, [cropOpen, cameraOpen, showHelp, historyOpen]);
+  }, [cropOpen, cameraOpen, showHelp, historyOpen, pwaMenuOpen]);
 
   const historyUrlsRef = useRef<string[]>([]);
 
@@ -231,6 +296,7 @@ export default function MapleApp() {
     } finally {
       setReading(false);
       fileBusy.current = false;
+      setPwaPickerOpen(false);
     }
 
     if (outBlob && autoSolve && !needsPassword && !lockedByAdmin && !PREVIEW_ONLY && status?.configured !== false) {
@@ -501,6 +567,28 @@ export default function MapleApp() {
     catch (e) { setLoginError((e as Error).message); }
     finally { setLoginBusy(false); }
   }
+  async function triggerInstall() {
+    if (!installPrompt) return;
+    try {
+      await installPrompt.prompt();
+      await installPrompt.userChoice;
+    } finally {
+      setInstallPrompt(null);
+    }
+  }
+  async function copyAnswerText() {
+    if (!result) return;
+    const text = result.analysis.suggestedAnswer
+      || (result.analysis.selectedOption ? `Dòng ${result.analysis.selectedOption}` : "");
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedAnswer(true);
+      setTimeout(() => setCopiedAnswer(false), 1500);
+    } catch {
+      setNotice({ kind: "info", text: "Không sao chép tự động được. Bạn có thể chọn và sao chép trực tiếp." });
+    }
+  }
   function clearImage() {
     activeAbort.current?.abort();
     activeAbort.current = null;
@@ -511,7 +599,7 @@ export default function MapleApp() {
     originalFileRef.current = null;
     inputTimestamp.current = 0;
     setImage(null); setImageUrl(null); setOriginalImage(null); setAutoInfo(null);
-    setImageName(""); setResult(null); setNotice(null); setIsDemo(false);
+    setImageName(""); setResult(null); setNotice(null); setIsDemo(false); setCopiedAnswer(false); setPwaPickerOpen(false);
     setCropOpen(false); setPixels(null); setCrop({ x: 0, y: 0 }); setZoom(1); setRotation(0); setDragging(false);
     if (upload.current) upload.current.value = "";
     if (nativeCamera.current) nativeCamera.current.value = "";
@@ -593,11 +681,260 @@ export default function MapleApp() {
   // Requirement 9: When result is ready, do NOT display the cropped image preview on left panel
   const showImagePreview = Boolean(imageUrl && !result);
 
+  const sharedInputsAndModals = <>
+    <input ref={upload} className="sr-only" aria-label="Chọn ảnh thử thách" type="file" accept={ACCEPTED_TYPES.join(",")} onChange={e => { void acceptFile(e.target.files?.[0]); e.target.value = ""; }} />
+    <input ref={nativeCamera} className="sr-only" aria-label="Chụp bằng camera hệ thống" type="file" accept="image/*" capture="environment" onChange={e => { void acceptFile(e.target.files?.[0]); e.target.value = ""; }} />
+    {cropOpen && imageUrl && <Modal title="Cắt vùng thử thách" onClose={() => setCropOpen(false)} className="crop-modal"><p className="modal-subtitle">Kéo ảnh, dùng hai ngón để phóng to. Giữ đủ câu hỏi và các phương án.</p><div className="crop-stage"><Cropper image={imageUrl} crop={crop} zoom={zoom} rotation={rotation} aspect={aspect} onCropChange={setCrop} onZoomChange={setZoom} onCropComplete={(_, area) => setPixels(area)} showGrid /></div><div className="crop-controls"><label><ZoomIn size={16} /> Phóng to<input aria-label="Phóng to ảnh" type="range" min="1" max="4" step="0.05" value={zoom} onChange={e => setZoom(Number(e.target.value))} /></label><label><Expand size={16} /> Tỉ lệ khung<input aria-label="Tỉ lệ khung cắt" type="range" min="0.6" max="4" step="0.1" value={aspect} onChange={e => setAspect(Number(e.target.value))} /></label><div className="crop-rotation"><button className="secondary" onClick={() => setRotation(r => r - 90)}><RotateCcw size={16} /> −90°</button><label>Nghiêng {rotation}°<input aria-label="Góc xoay ảnh" type="range" min="-180" max="180" step="1" value={rotation} onChange={e => setRotation(Number(e.target.value))} /></label><button className="secondary" onClick={() => setRotation(r => r + 90)}><RotateCw size={16} /> +90°</button></div></div><button className="primary full-width" disabled={!pixels || reading} onClick={applyCrop}>{reading ? <LoaderCircle className="spin" size={17} /> : <Check size={17} />} Dùng vùng ảnh này</button></Modal>}
+    {cameraOpen && <Modal title="Chụp vùng thử thách" onClose={closeCamera} className="camera-modal"><p className="modal-subtitle">Giữ camera sau thẳng với màn hình.</p><div className="camera-stage"><video ref={video} playsInline autoPlay muted /><div className="camera-guide" />{!cameraReady && !cameraError && <span className="camera-wait"><LoaderCircle size={22} className="spin" /> Đang mở camera…</span>}</div>{cameraError && <p role="alert" className="inline-error">{cameraError}</p>}<button className="primary full-width" disabled={!cameraReady} onClick={capture}><Camera size={18} /> Chụp ảnh</button><button className="secondary full-width" onClick={() => { closeCamera(); upload.current?.click(); }}><ImagePlus size={17} /> Chọn ảnh từ thư viện</button></Modal>}
+    {showHelp && <Modal title="Hướng dẫn nhanh" onClose={() => setShowHelp(false)}><div className="help-content"><p><b>1. Dán hoặc chụp ảnh.</b> Chụp màn hình câu hỏi rồi bấm nút <b>Dán ảnh</b> hoặc nhấn <b>Ctrl + V</b>.</p><p><b>2. Tự cắt &amp; tự giải.</b> Hệ thống tự cắt popup và gửi AI để trả về dòng đáp án nhanh nhất.</p></div></Modal>}
+    {historyOpen && (
+      <Modal title="Lịch sử đã tra (lưu trên máy)" onClose={closeHistory} className="history-modal">
+        <div className="history-head">
+          <span className="modal-subtitle" style={{ margin: 0 }}>Lưu tối đa 50 ảnh &amp; đáp án gần nhất ngay trên trình duyệt này.</span>
+          {historyItems.length > 0 && (
+            <button type="button" className="text-button delete-history-all" onClick={() => void clearAllHistory()}>
+              <Trash2 size={13} /> Xóa tất cả
+            </button>
+          )}
+        </div>
+        {historyPreviewUrl && (
+          <div className="history-zoom" onClick={() => setHistoryPreviewUrl(null)}>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={historyPreviewUrl} alt="Ảnh lịch sử phóng to" />
+            <span>Bấm để thu gọn</span>
+          </div>
+        )}
+        {historyLoading ? (
+          <p className="history-empty">Đang tải lịch sử…</p>
+        ) : historyItems.length === 0 ? (
+          <p className="history-empty">Chưa có lịch sử tra cứu trên trình duyệt này.</p>
+        ) : (
+          <div className="history-list">
+            {historyItems.map(({ entry, url }) => (
+              <div key={entry.id} className="history-item">
+                <button type="button" className="history-thumb" onClick={() => setHistoryPreviewUrl(historyPreviewUrl === url ? null : url)} title="Bấm để xem ảnh lớn">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={url} alt="Ảnh đã tra" />
+                </button>
+                <div className="history-info">
+                  <div className="history-answer">
+                    {entry.selectedOption ? <span className="history-badge">Dòng {entry.selectedOption}</span> : <span className="history-badge warn">Chưa rõ</span>}
+                    {entry.suggestedAnswer ? (
+                      <strong lang="ko">{entry.suggestedAnswer}</strong>
+                    ) : !entry.selectedOption ? (
+                      <strong lang="vi">Không có đáp án</strong>
+                    ) : null}
+                  </div>
+                  <div className="history-meta">
+                    <span>{new Date(entry.ts).toLocaleTimeString("vi-VN", { hour12: false })} · {new Date(entry.ts).toLocaleDateString("vi-VN")}</span>
+                    <span>⚡ {(entry.actionToAnswerMs / 1000).toFixed(2)}s</span>
+                  </div>
+                </div>
+                <button type="button" className="icon-button" aria-label="Xóa mục này" onClick={() => void removeHistoryItem(entry.id)}>
+                  <Trash2 size={15} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </Modal>
+    )}
+  </>;
+
+  if (isStandalone) {
+    return (
+      <>
+        <main
+          ref={imagePanelRef as React.RefObject<HTMLElement>}
+          className="pwa-app"
+          tabIndex={0}
+          onPaste={pasteImage}
+          onKeyDown={analyzeOnEnter}
+        >
+          <header className="pwa-topbar">
+            <a className="pwa-brand" href="/" aria-label="MapleLens">
+              <MapleMark small />
+              <span>MapleLens</span>
+            </a>
+            <button
+              type="button"
+              className="icon-button pwa-more-btn"
+              aria-label="Tùy chọn"
+              aria-expanded={pwaMenuOpen}
+              onClick={() => setPwaMenuOpen(true)}
+            >
+              <MoreHorizontal size={22} />
+            </button>
+          </header>
+
+          {notice && (
+            <div className={`notice ${notice.kind} pwa-notice`} role={notice.kind === "error" ? "alert" : "status"}>
+              <AlertCircle size={16} />
+              <span>{notice.text}</span>
+              <button className="icon-button" aria-label="Đóng thông báo" onClick={() => setNotice(null)}>
+                <X size={15} />
+              </button>
+            </div>
+          )}
+
+          {result ? (
+            <section ref={resultRef} className="pwa-result-wrap" aria-live="polite">
+              <div className={`pwa-result-card ${result.analysis.needsClearerImage ? "uncertain" : ""}`}>
+                <div className="result-label">{result.analysis.needsClearerImage ? "CHƯA ĐỌC RÕ" : "ĐÁP ÁN GỢI Ý"}</div>
+                {result.analysis.challengeType === "sentence_choice" && result.analysis.selectedOption ? (
+                  <>
+                    <div className="choice-line pwa-choice-line">Dòng {result.analysis.selectedOption}</div>
+                    {result.analysis.suggestedAnswer && (
+                      <strong lang="ko">{result.analysis.suggestedAnswer}</strong>
+                    )}
+                  </>
+                ) : (
+                  <strong lang={result.analysis.suggestedAnswer ? "ko" : "vi"}>
+                    {result.analysis.suggestedAnswer || "Chưa đủ cơ sở để đề xuất"}
+                  </strong>
+                )}
+              </div>
+              <div className="pwa-result-actions">
+                <button
+                  type="button"
+                  className="secondary pwa-small-btn"
+                  disabled={!result.analysis.suggestedAnswer && !result.analysis.selectedOption}
+                  onClick={() => void copyAnswerText()}
+                >
+                  {copiedAnswer ? <Check size={15} /> : <Copy size={15} />}
+                  <span>{copiedAnswer ? "Đã chép" : "Sao chép"}</span>
+                </button>
+                <button type="button" className="primary pwa-small-btn" onClick={clearImage}>
+                  <ImagePlus size={15} />
+                  <span>Ảnh mới</span>
+                </button>
+              </div>
+            </section>
+          ) : (
+            <section className="pwa-input-wrap">
+              <div
+                className={`pwa-dropzone ${dragging ? "dragging" : ""} ${showImagePreview ? "has-image" : ""}`}
+                role="button"
+                tabIndex={0}
+                aria-label="Ô dán hoặc chọn ảnh câu hỏi"
+                onClick={() => {
+                  if (reading || busy === "analyze") return;
+                  setPwaPickerOpen(v => !v);
+                }}
+                onKeyDown={e => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setPwaPickerOpen(v => !v);
+                  }
+                }}
+                onDragOver={e => { e.preventDefault(); setDragging(true); }}
+                onDragLeave={() => setDragging(false)}
+                onDrop={e => {
+                  e.preventDefault();
+                  setDragging(false);
+                  void acceptFile(e.dataTransfer.files[0]);
+                }}
+              >
+                {showImagePreview ? (
+                  <>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={imageUrl!} alt="Ảnh thử thách" className="pwa-preview-img" />
+                    {reading && <div className="image-loading"><LoaderCircle className="spin" /> Đang xử lý…</div>}
+                  </>
+                ) : (
+                  <div className="pwa-drop-empty">
+                    <ClipboardPaste size={34} strokeWidth={1.7} />
+                    <strong>{reading ? "Đang cắt popup…" : "Chạm để dán, chọn hoặc chụp ảnh"}</strong>
+                    <span>Hoặc kéo thả / Ctrl + V</span>
+                  </div>
+                )}
+
+                {pwaPickerOpen && !reading && busy !== "analyze" && (
+                  <div className="pwa-picker" onClick={e => e.stopPropagation()}>
+                    <button type="button" className="secondary" onClick={() => { setPwaPickerOpen(false); void pasteFromClipboard(); }}>
+                      <ClipboardPaste size={16} /> Dán ảnh
+                    </button>
+                    <button type="button" className="secondary" onClick={() => { setPwaPickerOpen(false); upload.current?.click(); }}>
+                      <ImagePlus size={16} /> Chọn ảnh
+                    </button>
+                    <button type="button" className="secondary" onClick={() => { setPwaPickerOpen(false); void openCamera(); }}>
+                      <Camera size={16} /> Chụp ảnh
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                className="primary pwa-analyze-btn"
+                onClick={() => void analyze()}
+                disabled={!image || reading || !!busy}
+              >
+                {busy === "analyze" ? <LoaderCircle size={18} className="spin" /> : <Sparkles size={18} />}
+                <span>{busy === "analyze" ? `Đang giải · ${elapsed}s` : "Phân tích"}</span>
+              </button>
+            </section>
+          )}
+        </main>
+
+        {pwaMenuOpen && (
+          <Modal title="Tùy chọn" onClose={() => setPwaMenuOpen(false)} className="pwa-menu-modal">
+            <div className="pwa-menu-list">
+              <div className="pwa-menu-status">
+                <span className={`connection-dot ${status?.configured ? "configured" : ""}`} />
+                <span>{status?.configured ? connectionVerified === true ? "AI đã kết nối" : connectionVerified === false ? "Kết nối chưa thành công" : "AI đã sẵn sàng" : "Chế độ dùng thử"}</span>
+                <button type="button" className="text-button" onClick={() => void checkConnection()} disabled={!!busy}>
+                  {busy === "connection" ? <LoaderCircle className="spin" size={14} /> : <Wifi size={14} />}
+                  <span>Kiểm tra</span>
+                </button>
+              </div>
+              <button type="button" className="secondary pwa-menu-item" onClick={() => setAutoSolve(v => !v)}>
+                <Zap size={16} />
+                <span>Tự phân tích sau khi dán: {autoSolve ? "BẬT" : "TẮT"}</span>
+              </button>
+              <button type="button" className="secondary pwa-menu-item" onClick={() => { setPwaMenuOpen(false); void openHistory(); }}>
+                <History size={16} />
+                <span>Lịch sử đã tra</span>
+              </button>
+              <button type="button" className="secondary pwa-menu-item" onClick={() => { setPwaMenuOpen(false); void openCamera(); }} disabled={reading || !!busy}>
+                <Camera size={16} />
+                <span>Chụp camera</span>
+              </button>
+              {imageUrl && !result && (
+                <>
+                  <button type="button" className="secondary pwa-menu-item" onClick={() => { setPwaMenuOpen(false); openCrop(); }} disabled={reading || !!busy}>
+                    <Crop size={16} />
+                    <span>Chỉnh vùng cắt</span>
+                  </button>
+                  <button type="button" className="secondary pwa-menu-item" onClick={() => { setPwaMenuOpen(false); void rotateImage(); }} disabled={reading || !!busy}>
+                    <RotateCw size={16} />
+                    <span>Xoay ảnh 90°</span>
+                  </button>
+                </>
+              )}
+              <button type="button" className="secondary pwa-menu-item" onClick={() => { setPwaMenuOpen(false); setShowHelp(true); }}>
+                <CircleHelp size={16} />
+                <span>Trợ giúp</span>
+              </button>
+              <a href="/admin" className="secondary pwa-menu-item" onClick={() => setPwaMenuOpen(false)}>
+                <ShieldCheck size={16} />
+                <span>Quản trị hệ thống</span>
+              </a>
+            </div>
+          </Modal>
+        )}
+
+        {sharedInputsAndModals}
+      </>
+    );
+  }
+
   return <>
     <header className="topbar"><div className="topbar-inner">
       <a className="brand" href="/" aria-label="MapleLens trang chủ"><MapleMark /><span>Maple<span className="brand-light">Lens</span></span><span className="beta">FAST</span></a>
-      <div className="header-actions"><span className="private-tag"><ShieldCheck size={15} /> Ảnh của bạn, quyền của bạn</span><button type="button" className="text-button" onClick={() => void openHistory()}><History size={14} /> Lịch sử</button><a href="/admin" className="text-button">Quản trị</a><button className="icon-button" aria-label="Hướng dẫn sử dụng" onClick={() => setShowHelp(true)}><CircleHelp size={20} /></button></div>
+      <div className="header-actions">{installPrompt && <button type="button" className="text-button pwa-install-btn" onClick={() => void triggerInstall()}><Download size={14} /> Cài đặt app</button>}<span className="private-tag"><ShieldCheck size={15} /> Ảnh của bạn, quyền của bạn</span><button type="button" className="text-button" onClick={() => void openHistory()}><History size={14} /> Lịch sử</button><a href="/admin" className="text-button">Quản trị</a><button className="icon-button" aria-label="Hướng dẫn sử dụng" onClick={() => setShowHelp(true)}><CircleHelp size={20} /></button></div>
     </div></header>
+    {!installPrompt && isIosBrowser && <div className="ios-install-hint">Chia sẻ → Thêm vào Màn hình chính</div>}
     <main className="main-shell">
       <div className="connection-strip" style={{ marginTop: 18 }}>
         <div className="connection-state">
@@ -620,8 +957,6 @@ export default function MapleApp() {
         <section ref={imagePanelRef} className="panel image-panel" aria-labelledby="image-title" aria-describedby="paste-hint" tabIndex={0} onPaste={pasteImage} onKeyDown={analyzeOnEnter} onClick={e => { if (!(e.target as HTMLElement).closest("button, input, a")) e.currentTarget.focus({ preventScroll: true }); }}>
           <div className="panel-heading"><div className="panel-title"><span className="step-number">01</span><h2 id="image-title">Ảnh câu hỏi</h2></div><span className="heading-meta">TỰ CẮT · TỰ GIẢI</span></div>
           <p id="paste-hint" className="paste-hint">Bấm <b>Dán ảnh</b> hoặc nhấn <kbd>Ctrl + V</kbd> (Mac: <kbd>⌘ + V</kbd>) để tự cắt &amp; giải ngay.</p>
-          <input ref={upload} className="sr-only" aria-label="Chọn ảnh thử thách" type="file" accept={ACCEPTED_TYPES.join(",")} onChange={e => { void acceptFile(e.target.files?.[0]); e.target.value = ""; }} />
-          <input ref={nativeCamera} className="sr-only" aria-label="Chụp bằng camera hệ thống" type="file" accept="image/*" capture="environment" onChange={e => { void acceptFile(e.target.files?.[0]); e.target.value = ""; }} />
           {!showImagePreview ? <div className={`upload-zone ${dragging ? "dragging" : ""}`} onDragOver={e => { e.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={e => { e.preventDefault(); setDragging(false); void acceptFile(e.dataTransfer.files[0]); }}>
             <div className="upload-illustration" aria-hidden="true"><div className="scan-corner tl" /><div className="scan-corner tr" /><div className="scan-corner bl" /><div className="scan-corner br" /><span className="sample-glyph" lang="ko">답</span><span className="tiny-spark">✦</span><span className="camera-badge"><Camera size={17} /></span></div>
             <h3>{reading ? "Đang cắt popup…" : "Dán hoặc chụp ảnh câu hỏi"}</h3><p>Tự cắt hộp câu hỏi và tìm ngay đáp án.</p>
@@ -689,62 +1024,7 @@ export default function MapleApp() {
         </section>
       </div>
     </main>
-
-    {cropOpen && imageUrl && <Modal title="Cắt vùng thử thách" onClose={() => setCropOpen(false)} className="crop-modal"><p className="modal-subtitle">Kéo ảnh, dùng hai ngón để phóng to. Giữ đủ câu hỏi và các phương án.</p><div className="crop-stage"><Cropper image={imageUrl} crop={crop} zoom={zoom} rotation={rotation} aspect={aspect} onCropChange={setCrop} onZoomChange={setZoom} onCropComplete={(_, area) => setPixels(area)} showGrid /></div><div className="crop-controls"><label><ZoomIn size={16} /> Phóng to<input aria-label="Phóng to ảnh" type="range" min="1" max="4" step="0.05" value={zoom} onChange={e => setZoom(Number(e.target.value))} /></label><label><Expand size={16} /> Tỉ lệ khung<input aria-label="Tỉ lệ khung cắt" type="range" min="0.6" max="4" step="0.1" value={aspect} onChange={e => setAspect(Number(e.target.value))} /></label><div className="crop-rotation"><button className="secondary" onClick={() => setRotation(r => r - 90)}><RotateCcw size={16} /> −90°</button><label>Nghiêng {rotation}°<input aria-label="Góc xoay ảnh" type="range" min="-180" max="180" step="1" value={rotation} onChange={e => setRotation(Number(e.target.value))} /></label><button className="secondary" onClick={() => setRotation(r => r + 90)}><RotateCw size={16} /> +90°</button></div></div><button className="primary full-width" disabled={!pixels || reading} onClick={applyCrop}>{reading ? <LoaderCircle className="spin" size={17} /> : <Check size={17} />} Dùng vùng ảnh này</button></Modal>}
-    {cameraOpen && <Modal title="Chụp vùng thử thách" onClose={closeCamera} className="camera-modal"><p className="modal-subtitle">Giữ camera sau thẳng với màn hình.</p><div className="camera-stage"><video ref={video} playsInline autoPlay muted /><div className="camera-guide" />{!cameraReady && !cameraError && <span className="camera-wait"><LoaderCircle size={22} className="spin" /> Đang mở camera…</span>}</div>{cameraError && <p role="alert" className="inline-error">{cameraError}</p>}<button className="primary full-width" disabled={!cameraReady} onClick={capture}><Camera size={18} /> Chụp ảnh</button><button className="secondary full-width" onClick={() => { closeCamera(); upload.current?.click(); }}><ImagePlus size={17} /> Chọn ảnh từ thư viện</button></Modal>}
-    {showHelp && <Modal title="Hướng dẫn nhanh" onClose={() => setShowHelp(false)}><div className="help-content"><p><b>1. Dán hoặc chụp ảnh.</b> Chụp màn hình câu hỏi rồi bấm nút <b>Dán ảnh</b> hoặc nhấn <b>Ctrl + V</b>.</p><p><b>2. Tự cắt &amp; tự giải.</b> Hệ thống tự cắt popup và gửi AI để trả về dòng đáp án nhanh nhất.</p></div></Modal>}
-    {historyOpen && (
-      <Modal title="Lịch sử đã tra (lưu trên máy)" onClose={closeHistory} className="history-modal">
-        <div className="history-head">
-          <span className="modal-subtitle" style={{ margin: 0 }}>Lưu tối đa 50 ảnh &amp; đáp án gần nhất ngay trên trình duyệt này.</span>
-          {historyItems.length > 0 && (
-            <button type="button" className="text-button delete-history-all" onClick={() => void clearAllHistory()}>
-              <Trash2 size={13} /> Xóa tất cả
-            </button>
-          )}
-        </div>
-        {historyPreviewUrl && (
-          <div className="history-zoom" onClick={() => setHistoryPreviewUrl(null)}>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={historyPreviewUrl} alt="Ảnh lịch sử phóng to" />
-            <span>Bấm để thu gọn</span>
-          </div>
-        )}
-        {historyLoading ? (
-          <p className="history-empty">Đang tải lịch sử…</p>
-        ) : historyItems.length === 0 ? (
-          <p className="history-empty">Chưa có lịch sử tra cứu trên trình duyệt này.</p>
-        ) : (
-          <div className="history-list">
-            {historyItems.map(({ entry, url }) => (
-              <div key={entry.id} className="history-item">
-                <button type="button" className="history-thumb" onClick={() => setHistoryPreviewUrl(historyPreviewUrl === url ? null : url)} title="Bấm để xem ảnh lớn">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={url} alt="Ảnh đã tra" />
-                </button>
-                <div className="history-info">
-                  <div className="history-answer">
-                    {entry.selectedOption ? <span className="history-badge">Dòng {entry.selectedOption}</span> : <span className="history-badge warn">Chưa rõ</span>}
-                    {entry.suggestedAnswer ? (
-                      <strong lang="ko">{entry.suggestedAnswer}</strong>
-                    ) : !entry.selectedOption ? (
-                      <strong lang="vi">Không có đáp án</strong>
-                    ) : null}
-                  </div>
-                  <div className="history-meta">
-                    <span>{new Date(entry.ts).toLocaleTimeString("vi-VN", { hour12: false })} · {new Date(entry.ts).toLocaleDateString("vi-VN")}</span>
-                    <span>⚡ {(entry.actionToAnswerMs / 1000).toFixed(2)}s</span>
-                  </div>
-                </div>
-                <button type="button" className="icon-button" aria-label="Xóa mục này" onClick={() => void removeHistoryItem(entry.id)}>
-                  <Trash2 size={15} />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </Modal>
-    )}
+    {sharedInputsAndModals}
   </>;
 }
 

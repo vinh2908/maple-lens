@@ -151,3 +151,36 @@
     gap: 4px !important;
   }
 }
+
+/* PWA install button/hint & standalone 1-screen app UI (scoped strictly to .pwa-* / .ios-install-hint) */
+.pwa-install-btn{color:var(--orange)!important;font-weight:600}
+.ios-install-hint{text-align:center;font-size:12px;color:#ffd4b8;background:#171f2c;border-bottom:1px solid var(--line);padding:7px 14px}
+.pwa-app{min-height:100dvh;max-height:100dvh;max-width:540px;margin:0 auto;padding:12px 16px calc(16px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:12px;outline:none}
+.pwa-topbar{display:flex;align-items:center;justify-content:space-between;height:44px;flex-shrink:0}
+.pwa-brand{display:inline-flex;align-items:center;gap:8px;font-size:18px;font-weight:700;letter-spacing:-.4px}
+.pwa-more-btn{width:40px;height:40px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--text)}
+.pwa-notice{margin-bottom:0;flex-shrink:0}
+.pwa-input-wrap{flex:1;min-height:0;display:flex;flex-direction:column;gap:12px}
+.pwa-dropzone{flex:1;min-height:240px;border:1.5px dashed #344153;border-radius:16px;background:radial-gradient(ellipse at 50% 35%,#1c273342,transparent 65%),#0e1520;display:flex;align-items:center;justify-content:center;position:relative;cursor:pointer;overflow:hidden;padding:18px;transition:border-color .15s,background .15s}
+.pwa-dropzone.dragging{border-color:var(--orange);background:#ff995d0f}
+.pwa-dropzone.has-image{border-style:solid;border-color:#2b3748;padding:10px;background:#090e15}
+.pwa-drop-empty{display:flex;flex-direction:column;align-items:center;text-align:center;gap:10px;color:#cbd5e1}
+.pwa-drop-empty svg{color:var(--orange)}
+.pwa-drop-empty strong{font-size:15px;font-weight:600}
+.pwa-drop-empty span{font-size:12px;color:var(--muted)}
+.pwa-preview-img{max-width:100%;max-height:100%;object-fit:contain;display:block}
+.pwa-picker{position:absolute;left:12px;right:12px;bottom:12px;display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:10px;background:#141d29f2;border:1px solid #354153;border-radius:12px;backdrop-filter:blur(8px);z-index:5}
+.pwa-picker button{min-height:42px;padding:8px;font-size:12px;gap:6px}
+.pwa-analyze-btn{width:100%;min-height:54px;font-size:16px;border-radius:13px;flex-shrink:0}
+.pwa-result-wrap{flex:1;display:flex;flex-direction:column;justify-content:center;gap:16px}
+.pwa-result-card{padding:28px 20px;background:linear-gradient(120deg,#263a31,#1c2b29);border:1px solid #395849;border-radius:16px;text-align:center}
+.pwa-result-card.uncertain{background:#33291c;border-color:#665136}
+.pwa-result-card strong{font-size:22px;color:#cfe8d7;display:block;margin-top:8px}
+.pwa-result-card.uncertain strong{font-size:16px;color:#e4c69c}
+.pwa-choice-line{font-size:48px;margin:8px 0 4px}
+.pwa-result-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.pwa-small-btn{min-height:44px;font-size:13px;border-radius:10px}
+.pwa-menu-list{display:flex;flex-direction:column;gap:8px}
+.pwa-menu-status{display:flex;align-items:center;gap:8px;padding:10px 12px;border:1px solid #283344;border-radius:9px;background:#0e1520;font-size:12px;margin-bottom:4px}
+.pwa-menu-status .text-button{margin-left:auto;font-size:12px}
+.pwa-menu-item{justify-content:flex-start;width:100%}
