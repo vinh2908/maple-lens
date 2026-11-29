@@ -103,7 +103,6 @@ export default function MapleApp() {
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isIosBrowser, setIsIosBrowser] = useState(false);
   const [pwaMenuOpen, setPwaMenuOpen] = useState(false);
-  const [pwaPickerOpen, setPwaPickerOpen] = useState(false);
   const [copiedAnswer, setCopiedAnswer] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream | null>(null);
@@ -296,7 +295,6 @@ export default function MapleApp() {
     } finally {
       setReading(false);
       fileBusy.current = false;
-      setPwaPickerOpen(false);
     }
 
     if (outBlob && autoSolve && !needsPassword && !lockedByAdmin && !PREVIEW_ONLY && status?.configured !== false) {
@@ -599,7 +597,7 @@ export default function MapleApp() {
     originalFileRef.current = null;
     inputTimestamp.current = 0;
     setImage(null); setImageUrl(null); setOriginalImage(null); setAutoInfo(null);
-    setImageName(""); setResult(null); setNotice(null); setIsDemo(false); setCopiedAnswer(false); setPwaPickerOpen(false);
+    setImageName(""); setResult(null); setNotice(null); setIsDemo(false); setCopiedAnswer(false);
     setCropOpen(false); setPixels(null); setCrop({ x: 0, y: 0 }); setZoom(1); setRotation(0); setDragging(false);
     if (upload.current) upload.current.value = "";
     if (nativeCamera.current) nativeCamera.current.value = "";
@@ -816,15 +814,15 @@ export default function MapleApp() {
                 className={`pwa-dropzone ${dragging ? "dragging" : ""} ${showImagePreview ? "has-image" : ""}`}
                 role="button"
                 tabIndex={0}
-                aria-label="Ô dán hoặc chọn ảnh câu hỏi"
+                aria-label="Chạm để chụp ảnh câu hỏi"
                 onClick={() => {
                   if (reading || busy === "analyze") return;
-                  setPwaPickerOpen(v => !v);
+                  void openCamera();
                 }}
                 onKeyDown={e => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
-                    setPwaPickerOpen(v => !v);
+                    if (!reading && busy !== "analyze") void openCamera();
                   }
                 }}
                 onDragOver={e => { e.preventDefault(); setDragging(true); }}
@@ -835,7 +833,13 @@ export default function MapleApp() {
                   void acceptFile(e.dataTransfer.files[0]);
                 }}
               >
-                {showImagePreview ? (
+                {busy === "analyze" ? (
+                  <div className="pwa-solving-state">
+                    <div className="result-orb processing"><Zap size={32} /></div>
+                    <strong>Đang tìm đáp án…</strong>
+                    <span>{elapsed} giây</span>
+                  </div>
+                ) : showImagePreview ? (
                   <>
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img src={imageUrl!} alt="Ảnh thử thách" className="pwa-preview-img" />
@@ -843,23 +847,9 @@ export default function MapleApp() {
                   </>
                 ) : (
                   <div className="pwa-drop-empty">
-                    <ClipboardPaste size={34} strokeWidth={1.7} />
-                    <strong>{reading ? "Đang cắt popup…" : "Chạm để dán, chọn hoặc chụp ảnh"}</strong>
-                    <span>Hoặc kéo thả / Ctrl + V</span>
-                  </div>
-                )}
-
-                {pwaPickerOpen && !reading && busy !== "analyze" && (
-                  <div className="pwa-picker" onClick={e => e.stopPropagation()}>
-                    <button type="button" className="secondary" onClick={() => { setPwaPickerOpen(false); void pasteFromClipboard(); }}>
-                      <ClipboardPaste size={16} /> Dán ảnh
-                    </button>
-                    <button type="button" className="secondary" onClick={() => { setPwaPickerOpen(false); upload.current?.click(); }}>
-                      <ImagePlus size={16} /> Chọn ảnh
-                    </button>
-                    <button type="button" className="secondary" onClick={() => { setPwaPickerOpen(false); void openCamera(); }}>
-                      <Camera size={16} /> Chụp ảnh
-                    </button>
+                    <div className="pwa-cam-badge"><Camera size={34} strokeWidth={1.8} /></div>
+                    <strong>{reading ? "Đang cắt popup…" : "Chạm để chụp ảnh"}</strong>
+                    <span>Đưa khung vào câu hỏi, chụp xong tự ra đáp án</span>
                   </div>
                 )}
               </div>
@@ -867,11 +857,14 @@ export default function MapleApp() {
               <button
                 type="button"
                 className="primary pwa-analyze-btn"
-                onClick={() => void analyze()}
-                disabled={!image || reading || !!busy}
+                onClick={() => {
+                  if (image) void analyze();
+                  else void openCamera();
+                }}
+                disabled={reading || !!busy}
               >
-                {busy === "analyze" ? <LoaderCircle size={18} className="spin" /> : <Sparkles size={18} />}
-                <span>{busy === "analyze" ? `Đang giải · ${elapsed}s` : "Phân tích"}</span>
+                {busy === "analyze" ? <LoaderCircle size={18} className="spin" /> : image ? <Sparkles size={18} /> : <Camera size={18} />}
+                <span>{busy === "analyze" ? `Đang giải · ${elapsed}s` : image ? "Phân tích" : "Chụp ảnh"}</span>
               </button>
             </section>
           )}
@@ -899,6 +892,14 @@ export default function MapleApp() {
               <button type="button" className="secondary pwa-menu-item" onClick={() => { setPwaMenuOpen(false); void openCamera(); }} disabled={reading || !!busy}>
                 <Camera size={16} />
                 <span>Chụp camera</span>
+              </button>
+              <button type="button" className="secondary pwa-menu-item" onClick={() => { setPwaMenuOpen(false); upload.current?.click(); }} disabled={reading || !!busy}>
+                <ImagePlus size={16} />
+                <span>Chọn ảnh từ thư viện</span>
+              </button>
+              <button type="button" className="secondary pwa-menu-item" onClick={() => { setPwaMenuOpen(false); void pasteFromClipboard(); }} disabled={reading || !!busy}>
+                <ClipboardPaste size={16} />
+                <span>Dán ảnh từ clipboard</span>
               </button>
               {imageUrl && !result && (
                 <>
